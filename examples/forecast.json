@@ -1,0 +1,12 @@
+{
+  "forecast": {
+    "forecast_id": "example-only",
+    "station": "TR169",
+    "parameter": "foF2",
+    "prediction": 6.4,
+    "unit": "MHz",
+    "forecast_time": "2026-11-26T15:15:00Z",
+    "freshness": "fresh"
+  },
+  "role": "hf_operator"
+}

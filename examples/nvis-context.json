@@ -1,0 +1,36 @@
+{
+  "forecast": {
+    "forecast_id": "example-context-only",
+    "station": "TR169",
+    "parameter": "foF2",
+    "prediction": 6.4,
+    "unit": "MHz",
+    "forecast_time": "2026-11-26T15:15:00Z",
+    "freshness": "fresh"
+  },
+  "role": "hf_operator",
+  "profile": {
+    "communication_mode": "nvis",
+    "allowed_channels_mhz": [3.5, 7.0]
+  },
+  "quality": {
+    "observation_time": "2026-11-26T14:45:00Z",
+    "issued_at": "2026-11-26T15:00:00Z",
+    "station_distance_km": 80,
+    "reference": {
+      "median_mhz": 8,
+      "station": "TR169",
+      "target_time": "2026-11-26T15:15:00Z",
+      "time_matched": true,
+      "sample_count": 25,
+      "source": "synthetic-example-not-real-observations"
+    },
+    "previous": {
+      "value_mhz": 7,
+      "station": "TR169",
+      "observed_at": "2026-11-26T14:45:00Z"
+    },
+    "evaluation_mae_mhz": 0.8,
+    "evaluation_id": "synthetic-example-not-a-real-evaluation"
+  }
+}
