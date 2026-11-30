@@ -125,7 +125,20 @@ class Wording(StrictModel):
     meaning: str = Field(min_length=1, max_length=1200)
 
 
+class HfOutlook(StrictModel):
+    selection: Literal['session', 'next_interval', 'no_matching_interval', 'past_session']
+    target_start: AwareDatetime | None = None
+    target_end: AwareDatetime | None = None
+    predicted_mhz: float | None = Field(default=None, gt=0, le=100)
+    observed_interval_mhz: float | None = Field(default=None, gt=0, le=100)
+    forecast_minus_observed_mhz: float | None = Field(default=None, ge=-100, le=100)
+    observed_at: AwareDatetime | None = None
+    minutes_before_target_end: float | None = Field(default=None, ge=0)
+
+
 class DatasetRequest(StrictModel):
+    forecast_outlook: HfOutlook | None = None
+    hf_outlook: HfOutlook | None = None
     observed_period_median_mhz: float | None = Field(default=None, gt=0, le=100)
     space_weather: dict = Field(default_factory=dict)
     path_calculation: dict = Field(default_factory=dict)
