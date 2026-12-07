@@ -315,6 +315,10 @@ class RoleAdviceTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(InvalidProviderResponse,'обычные русские слова'):
                 validate_advice({**self.advice,field:value},self.context)
 
+    def test_derived_status_words_are_rejected_in_prose(self):
+        with self.assertRaises(InvalidProviderResponse):
+            validate_advice({**self.advice,'meaning':'Статус availability неизвестен.'},self.context)
+
     def test_public_technical_terms_and_station_codes_are_allowed_in_prose(self):
         for station in ('GM037','DEMO_A1'):
             self.context.station=station
@@ -345,7 +349,12 @@ class RoleAdviceTests(unittest.TestCase):
                          'foF2 5.9 МГц к тому же ниже медианы периода 3.783 МГц, '
                          'что не позволяет судить о пригодности канала по одному foF2.',
                          'Медиана периода выше последнего значения.',
-                         'Последнее значение равно медиане периода.'):
+                         'Последнее значение равно медиане периода.',
+                         'Последнее значение опустилось ниже медианы периода.',
+                         'Последнее значение снизилось ниже медианы периода.',
+                         'Последнее значение упало относительно медианы периода.',
+                         'Последнее значение не выше медианы периода.',
+                         'Последнее значение не превышает медиану периода.'):
             with self.subTest(sentence=sentence), self.assertRaisesRegex(InvalidProviderResponse,'сравнение'):
                 validate_advice({**self.advice,'meaning':sentence},self.context)
 
@@ -355,7 +364,8 @@ class RoleAdviceTests(unittest.TestCase):
         self.context.reference_median_mhz=7.9
         for sentence in ('последнее значение ниже месячной медианы измерений периода 3.783 МГц',
                          'Медиана измерений периода за месяц составила 3.783 МГц.',
-                         'Месячная медиана составила 3.783 МГц.'):
+                         'Месячная медиана составила 3.783 МГц.',
+                         'За месяц медиана составила 3.783 МГц.'):
             with self.subTest(sentence=sentence), self.assertRaisesRegex(InvalidProviderResponse,'30-дневного фона'):
                 validate_advice({**self.advice,'meaning':sentence},self.context)
         for sentence in ('Медиана измерений периода 3.783 МГц, фоновая медиана за месяц 7.9 МГц.',
@@ -462,7 +472,9 @@ class RoleAdviceTests(unittest.TestCase):
             with self.subTest(text=text):
                 validate_advice({**self.advice,'meaning':text},self.context)
         for text in ('Порог задан пятью отсчётами.', 'Порог составляет пятьдесят процентов.',
-                     'Выбран пятый канал.', 'Порог составляет пятьсот отсчётов.'):
+                     'Выбран пятый канал.', 'Порог составляет пятьсот отсчётов.',
+                     'Порог составляет сто отсчётов.', 'Порог составляет сорок отсчётов.',
+                     'Порог составляет девяносто отсчётов.', 'Двести отсчётов использовано.'):
             with self.subTest(text=text), self.assertRaises(InvalidProviderResponse):
                 validate_advice({**self.advice,'reason':text},self.context)
 
@@ -478,7 +490,10 @@ class RoleAdviceTests(unittest.TestCase):
         self.context.role='hf_operator'
         self.context.profile.required_reliability_percent=95
         self.context.coverage_percent=80
-        validate_advice({**self.advice,'reason':'Требуемая надёжность — не менее 95 %.'},self.context)
+        for text in ('Требуемая надёжность — не менее 95 %.', 'Требуется надёжность не менее 95 %.',
+                     'Надёжность не менее 95 % задана в профиле.'):
+            with self.subTest(text=text):
+                validate_advice({**self.advice,'reason':text},self.context)
         for text in ('Требуемая надёжность — не менее 96 %.',
                      'Требуемая надёжность — не менее 80 %.',
                      'Расчёт показал надёжность не менее 95 %.',

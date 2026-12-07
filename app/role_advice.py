@@ -20,7 +20,7 @@ HF_ROLES = {'hf_operator','aviation_emergency'}
 
 INTERNAL_IDENTIFIER = re.compile(
     r'\b_*(?:[a-z][a-z0-9]*(?:_+[a-z0-9]+)+'
-    r'|historical|current|stale|unavailable|available|missing|fresh|expired|session|test|ended)_*\b',re.I)
+    r'|historical|current|stale|(?:un)?availab\w*|missing|fresh|expired|session|test|ended)_*\b',re.I)
 SPELLED_NUMBER = re.compile(
     r'\b(?:дв(?:а|е|ух|ум|умя)|тр(?:и|[её]х|[её]м|емя)|четыр(?:е|[её]х|[её]м|ьмя)'
     r'|(?:пят|шест|сем|девят|десят)(?:ь|и|ью)|вос(?:емь|ьми|емью|ьмью)'
@@ -28,7 +28,8 @@ SPELLED_NUMBER = re.compile(
     r'|восемнадцат|девятнадцат|двадцат|тридцат)(?:ь|и|ью)'
     r'|(?:пят|шест|сем|восем|восьм|девят)(?:ьдесят|идесяти|ьюдесятью|ьсот|исот|истам|ьюстами|истах)'
     r'|(?:четв[её]рт|пят|шест|седьм|восьм|девят|десят)(?:ый|ой|ая|ое|ые|ого|ому|ом|ым|ыми|ую|ых)'
-    r'|(?:сот|десят|цел)ых)\b',re.I)
+    r'|(?:сот|десят|цел)ых|сорока?|девяност[оа]|сто|ста|двести|двухсот|триста|тр[её]хсот'
+    r'|четыреста|четыр[её]хсот)\b',re.I)
 AGE_UNIT = r'(?:секунд\w*|сек|минут\w*|мин|час\w*|день|дн\w*|сут(?:ки|ок)|недел\w*|месяц\w*|год\w*|лет)'
 RELATIVE_AGE = re.compile(
     rf'\b(?:вчера|позавчера|позапрошл\w*)\b|\b{AGE_UNIT}\.?\s+назад\b'
@@ -54,13 +55,14 @@ def profile_for_role(profile, role):
 def is_profile_minimum(text, match, profile):
     clause = re.split(r'[.!?;]',text[:match.start()])[-1]
     following = text[match.end():]
-    requirement = r'\b(?:требуем\w*|заданн\w*|требовани\w*\s+к)\s+(?:месячн\w*\s+|отношени\w*\s+)?'
+    requirement = r'\b(?:требуем\w*|требует\w*|задан\w*|требовани\w*\s+к)\s+(?:месячн\w*\s+|отношени\w*\s+)?'
     for field, (label, unit) in PROFILE_MINIMUMS.items():
         value = profile.get(field)
-        if value is not None and re.search(requirement + label,clause,re.I):
-            stated = re.match(rf'\s+({NUMBER})\s*{unit}',following,re.I)
-            if stated and float(stated[1].replace(',','.')) == value:
-                return True
+        stated = re.match(rf'\s+({NUMBER})\s*{unit}(\s+(?:задан|указан)\w*)?',following,re.I)
+        if value is None or not stated or float(stated[1].replace(',','.')) != value:
+            continue
+        if re.search(requirement + label,clause,re.I) or (stated[2] and re.search(label + r'\s*$',clause,re.I)):
+            return True
     return False
 
 

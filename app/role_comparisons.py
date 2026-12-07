@@ -18,15 +18,18 @@ FORECAST = (r'(?:(?:выбранн|ближайш)\w*\s+)?прогноз\w*(?:\s
 PREVIOUS = (r'(?:предыдущ|исходн|предшествующ)\w*\s+'
             r'(?:измерени\w*|наблюдени\w*|замер\w*|измеренн\w*\s+значени\w*)')
 MONTH = r'(?:месяц\w*|(?:30|тридцать)\s+(?:дн\w*|суток))'
+FALLING = r'(?:опустил|снизил|упал|уменьшил|понизил)'
+RISING = r'(?:поднял|вырос|увеличил|повысил)'
 REFERENCE = (rf'(?:(?:фонов|опорн|30-дневн)\w*\s+медиан\w*|30-дневн\w*\s+фон\w*'
              rf'|медиан\w*\s+за\s+{MONTH}|фон\w*\s+за\s+{MONTH})')
 NON_ASSERTION = re.compile(
     r'\b(?:если|когда|проверьте|неизвестно|неясно|неверно|нельзя\s+(?:сказать|утверждать))'
     r'(?:\s*,?\s+что)?\s*,?\s*$',re.I)
 OTHER_FORECAST = re.compile(r'\b(?:последн|предыдущ|архивн|сохран[её]нн)\w*\s*$',re.I)
-PERIOD_MONTH = re.compile(rf'\b(?:месячн\w*\s+{PERIOD_MEDIAN}|{PERIOD_MEDIAN}\s+за\s+{MONTH})\b',re.I)
+PERIOD_MONTH = re.compile(
+    rf'\b(?:месячн\w*\s+{PERIOD_MEDIAN}|{PERIOD_MEDIAN}\s+за\s+{MONTH}|за\s+{MONTH}\s+{PERIOD_MEDIAN})\b',re.I)
 MONTHLY_VALUE = re.compile(
-    rf'\b(?:месячн\w*\s+медиан\w*|медиан\w*\s+за\s+{MONTH})'
+    rf'\b(?:месячн\w*\s+медиан\w*|медиан\w*\s+за\s+{MONTH}|за\s+{MONTH}\s+медиан\w*)'
     rf'\s*(?:составля\w*|состави\w*|[:=—–-])?\s*({NUMBER})\s*(?:МГц|MHz)\b',re.I)
 
 
@@ -35,7 +38,8 @@ def pair(first, second, start='', end='', coordinated_range=''):
         rf'{start}\b(?:{first})\b{MEASUREMENT}{PREDICATE_GAP}{coordinated_range}(?:к\s+тому\s+же\s+)?'
         rf'(?:(?:оказал\w*|находится|было|был|была)\s+)?'
         rf'(?:на\s+{NUMBER}\s*(?:МГц|MHz|%)\s+)?'
-        rf'(выше|ниже|превышает|уступает|равн(?:о|а|ы)|равен|совпадает\s+с)\s+(?:{second})\b{end}',re.I)
+        rf'(не\s+)?(выше|ниже|превышает|уступает|равн(?:о|а|ы)|равен|совпадает\s+с'
+        rf'|{FALLING}\w*\s+(?:ниже|относительно)|{RISING}\w*\s+(?:выше|относительно))\s+(?:{second})\b{end}',re.I)
 
 
 PAIR_CHECKS = {
@@ -102,7 +106,17 @@ def comparison_facts(comparisons):
 
 
 def stated_direction(word):
-    return {'выше':'выше','превышает':'выше','ниже':'ниже','уступает':'ниже'}.get(word.lower(),'равно')
+    word = word.lower()
+    if re.match(FALLING,word):
+        return 'ниже'
+    if re.match(RISING,word):
+        return 'выше'
+    return {'выше':'выше','превышает':'выше','ниже':'ниже','уступает':'ниже'}.get(word,'равно')
+
+
+def contradicts(match, direction):
+    stated = stated_direction(match[2])
+    return stated == direction if match[1] else stated != direction
 
 
 def matches_value(text, value):
@@ -139,8 +153,8 @@ def comparison_problem(text, context, comparisons):
                 continue
             forward, reverse = PAIR_CHECKS[key]
             other_subject = OTHER_FORECAST if key in ('previous','forecast_reference') else None
-            if (any(stated_direction(match[1]) != direction for match in asserted_matches(forward,sentence,other_subject))
-                    or any(stated_direction(match[1]) != OPPOSITE[direction] for match in asserted_matches(reverse,sentence))):
+            if (any(contradicts(match,direction) for match in asserted_matches(forward,sentence,other_subject))
+                    or any(contradicts(match,OPPOSITE[direction]) for match in asserted_matches(reverse,sentence))):
                 return problem
         if context.kind == 'observations' and comparisons['period_median']:
             for match in asserted_matches(MEASURED_MEDIAN,sentence):
