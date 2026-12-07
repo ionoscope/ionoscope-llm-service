@@ -1,5 +1,5 @@
 import unittest
-from app.schemas import DatasetRequest
+from app.schemas import DatasetRequest, HfOutlook
 from app.role_advice import validate_advice
 from app.provider import InvalidProviderResponse
 from app.role_advice import generate
@@ -69,10 +69,31 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(facts['space_weather']['metrics']['kp']['minutes_before_target_end'],1455)
                         self.assertNotIn('value',facts['space_weather']['metrics']['roti'])
                         self.assertIn('не реконструкция архива',payload['messages'][0]['content'])
+                        system=payload['messages'][0]['content']
+                        self.assertIn('Kp',system)
+                        self.assertIn('no_coverage у ROTI',system)
+                        self.assertNotIn('GloTEC',system)
+                        self.assertNotIn('D-RAP',system)
+                        self.assertNotIn('P.533',system)
+                        if role in ('geodesist','drone_pilot'):
+                            self.assertIn('GNSS',system)
+                            self.assertNotIn('NVIS',system)
+                        else:
+                            self.assertIn('NVIS',system)
+                            self.assertNotIn('GNSS',system)
+                        self.assertEqual('ICAO' in system,role=='aviation_emergency')
+                        if future and role in ('hf_operator','aviation_emergency'):
+                            self.assertIn('для сценария ближней связи',system)
+                        else:
+                            self.assertNotIn('для сценария ближней связи',system)
                         if future:
                             self.assertEqual(facts['forecast_outlook']['minutes_before_target_end'],1440)
                             self.assertEqual(facts['forecast_outlook']['predicted_mhz'],5.4)
-                            self.assertIn('не переноси переданные FIX/FLOAT',payload['messages'][0]['content'])
+                            self.assertIn('minutes_before_target_end',system)
+                            if role in ('geodesist','drone_pilot'):
+                                self.assertIn('FIX/FLOAT',system)
+                        else:
+                            self.assertNotIn('forecast_outlook',system)
                         advice=dict(meaning='Прогноз описывает слой ионосферы.' if future else 'Набор описывает прошлый период.',
                             action_id=action,action='Сверьте новые данные перед работой.',
                             reason='Применимость зависит от времени задачи.',
@@ -83,6 +104,57 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
                     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
                         result=await generate(client,context,'fake','test',10,'polza','https://test.invalid')
                     self.assertEqual(result.action_id,action)
+
+    async def test_optional_sections_follow_path_weather_and_advisory_inputs(self):
+        import json
+        context=DatasetRequest(station='TR169',role='hf_operator',kind='forecast',
+            data_status='current',sample_count=1,allowed_actions=['provide_channel_list'])
+        prompts=[]
+
+        async def handler(request):
+            prompts.append(json.loads(request.content)['messages'][0]['content'])
+            advice=dict(meaning='Прогноз описывает слой ионосферы.',
+                action_id='provide_channel_list',action='Уточните список каналов.',
+                reason='Условия сеанса требуют уточнения.',verification='Сверьтесь с планом связи.',
+                not_accounted_for=['Параметры трассы не переданы.'])
+            return httpx.Response(200,json={'choices':[{'finish_reason':'stop',
+                'message':{'content':json.dumps(advice,ensure_ascii=False)}}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            context.path_calculation={'status':'unavailable'}
+            await generate(client,context,'fake','test',10,'polza','https://test.invalid')
+            context.path_calculation={'status':'available','channels':[]}
+            context.space_weather={'advisories':[{'status':'test'}],
+                                   'metrics':{'drap':{'status':'current','value':3}}}
+            await generate(client,context,'fake','test',10,'polza','https://test.invalid')
+
+        for label in ('P.533','D-RAP','ICAO','space_weather'):
+            self.assertNotIn(label,prompts[0])
+            self.assertIn(label,prompts[1])
+        for prompt in prompts:
+            self.assertNotIn('forecast_outlook',prompt)
+
+    async def test_stale_monitoring_prompt_requires_a_qualitative_freshness_label(self):
+        import json
+        context=DatasetRequest(station='TR169',role='geodesist',kind='observations',
+            data_status='current',sample_count=1,allowed_actions=['inspect_receiver_solution'],
+            space_weather={'metrics':{'tec':{'status':'stale','value':12,'age_minutes':75}}})
+
+        async def handler(request):
+            system=json.loads(request.content)['messages'][0]['content']
+            self.assertIn('назови его устаревшим',system)
+            self.assertIn('не повторяй age_minutes',system.lower())
+            self.assertNotIn('отметь его давность',system)
+            advice=dict(meaning='Последнее значение TEC — 12, оно устарело.',
+                action_id='inspect_receiver_solution',action='Проверьте журнал приёмника.',
+                reason='Причина состояния решения не установлена.',
+                verification='Сопоставьте поступление поправок и состояние решения.',
+                not_accounted_for=['Телеметрия не передана.'])
+            return httpx.Response(200,json={'choices':[{'finish_reason':'stop',
+                'message':{'content':json.dumps(advice,ensure_ascii=False)}}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            await generate(client,context,'fake','test',10,'polza','https://test.invalid')
 
     async def test_future_context_reaches_model_with_explicit_observation_lag(self):
         import json
@@ -127,6 +199,33 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(InvalidProviderResponse):
                 await generate(client,context,'fake-key','test',10,'polza','https://test.invalid')
         self.assertEqual(len(calls),2)
+
+    async def test_rejection_warnings_label_retry_and_fallback_without_echoing_profile(self):
+        import json
+        context=DatasetRequest(station='TR169',role='geodesist',kind='observations',
+            data_status='current',sample_count=1,allowed_actions=['inspect_receiver_solution'],
+            profile={'route':'Приватный маршрут 876543'})
+        responses=[
+            {'Приватный маршрут 876543':'значение'},
+            dict(meaning='Данные относятся к точке 876543.',
+                 action_id='inspect_receiver_solution',action='Проверьте журнал приёмника.',
+                 reason='Причина состояния решения не установлена.',
+                 verification='Сопоставьте данные.',not_accounted_for=['Телеметрия не передана.']),
+        ]
+
+        async def handler(request):
+            return httpx.Response(200,json={'choices':[{'finish_reason':'stop',
+                'message':{'content':json.dumps(responses.pop(0),ensure_ascii=False)}}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with self.assertLogs('app.role_advice',level='WARNING') as logs:
+                with self.assertRaises(InvalidProviderResponse):
+                    await generate(client,context,'fake','test',10,'polza','https://test.invalid')
+        self.assertIn('role=geodesist kind=observations outcome=retry',logs.output[0])
+        self.assertIn('role=geodesist kind=observations outcome=fallback',logs.output[1])
+        self.assertIn('meaning: missing',logs.output[0])
+        self.assertIn('Number was not supplied',logs.output[1])
+        self.assertNotIn('876543',' '.join(logs.output))
 
 
 class RoleAdviceTests(unittest.TestCase):
@@ -189,6 +288,48 @@ class RoleAdviceTests(unittest.TestCase):
     def test_spelling_a_threshold_in_words_does_not_bypass_check(self):
         with self.assertRaises(InvalidProviderResponse):
             validate_advice({**self.advice,'reason':'Порог изменения — шесть десятых мегагерца.'},self.context)
+
+    def test_sunspots_are_not_spelled_numbers(self):
+        for text in ('Учитывается число солнечных пятен.', 'На Солнце наблюдаются пятна.'):
+            with self.subTest(text=text):
+                validate_advice({**self.advice,'meaning':text},self.context)
+        for text in ('Порог задан пятью отсчётами.', 'Порог составляет пятьдесят процентов.',
+                     'Выбран пятый канал.', 'Порог составляет пятьсот отсчётов.'):
+            with self.subTest(text=text), self.assertRaises(InvalidProviderResponse):
+                validate_advice({**self.advice,'reason':text},self.context)
+
+    def test_november_is_treated_like_other_months(self):
+        for month in ('октябре','ноябре','декабре'):
+            with self.subTest(month=month):
+                validate_advice({**self.advice,'meaning':f'В профиле указана работа в {month}.'},self.context)
+        self.context.sample_count=17
+        with self.assertRaises(InvalidProviderResponse):
+            validate_advice({**self.advice,'meaning':'Сеанс назначен на 17 ноября.'},self.context)
+
+    def test_minimum_can_restate_a_supplied_profile_requirement(self):
+        self.context.role='hf_operator'
+        self.context.profile.required_reliability_percent=95
+        self.context.coverage_percent=80
+        validate_advice({**self.advice,'reason':'Требуемая надёжность — не менее 95 %.'},self.context)
+        for text in ('Требуемая надёжность — не менее 96 %.',
+                     'Требуемая надёжность — не менее 80 %.',
+                     'Расчёт показал надёжность не менее 95 %.',
+                     'Нужно не менее 95 спутников.',
+                     'Требуемая надёжность — не менее заданной.'):
+            with self.subTest(text=text), self.assertRaises(InvalidProviderResponse):
+                validate_advice({**self.advice,'reason':text},self.context)
+
+    def test_stale_monitoring_age_is_qualitative_but_outlook_lag_can_be_numeric(self):
+        self.context.sample_count=75
+        self.context.space_weather={'metrics':{'tec':{'status':'stale','value':12,'age_minutes':75}}}
+        validate_advice({**self.advice,'meaning':'Последнее значение TEC — 12, оно устарело.'},self.context)
+        for text in ('Давность значения TEC — 75 минут.', 'TEC получен 75 минут назад.',
+                     'TEC получен 75 мин. назад.', 'TEC устарел на 75 минут.',
+                     'TEC получен несколько дней назад.', 'TEC получен вчера.'):
+            with self.subTest(text=text), self.assertRaises(InvalidProviderResponse):
+                validate_advice({**self.advice,'meaning':text},self.context)
+        self.context.forecast_outlook=HfOutlook(selection='session',minutes_before_target_end=75)
+        validate_advice({**self.advice,'meaning':'Измерение предшествует концу интервала на 75 минут.'},self.context)
 
     def test_station_code_is_not_a_generated_numeric_claim(self):
         validate_advice({**self.advice,'meaning':'По данным TR169 причина FLOAT не установлена.'},self.context)
