@@ -8,7 +8,7 @@ import httpx
 from pydantic import ValidationError
 from .role_comparisons import NUMBER, comparison_facts, comparison_problem, compute_comparisons
 from .schemas import DatasetRequest, RoleAdvice
-from .provider import InvalidProviderResponse
+from .provider import InvalidProviderResponse, check_provider_status, reject_key_echo
 
 logger=logging.getLogger(__name__)
 
@@ -289,7 +289,7 @@ def build_system_prompt(context, facts):
     return '\n\n'.join(sections)
 
 
-async def generate(client, context: DatasetRequest, key, model, timeout, provider, endpoint):
+async def generate(client, context: DatasetRequest, key, model, timeout, provider, endpoint, *, personal: bool = False):
     outlook = context.forecast_outlook or context.hf_outlook
     # Dates are rendered by the UI. Keeping them out of prose generation prevents
     # the model from inventing relative ages or copying a date as a measurement.
@@ -341,7 +341,7 @@ async def generate(client, context: DatasetRequest, key, model, timeout, provide
                 **({'reasoning':{'enabled':False}} if provider=='polza' else {'thinking':{'type':'disabled'}}),
                 'response_format':{'type':'json_object'},
                 'messages':[{'role':'system','content':prompt},{'role':'user','content':json.dumps(facts,ensure_ascii=False)}]},timeout=min(timeout,30,remaining)),timeout=remaining)
-            response.raise_for_status()
+            check_provider_status(response, personal)
         except httpx.HTTPError as exc:
             logger.warning('Role advice provider failure role=%s kind=%s outcome=%s category=%s status=%s',
                 context.role,context.kind,'fallback' if attempt else 'retry',
@@ -360,7 +360,10 @@ async def generate(client, context: DatasetRequest, key, model, timeout, provide
             choice=response.json()['choices'][0]
             if choice['finish_reason']!='stop':
                 raise InvalidProviderResponse('Incomplete advice; shorten every field and return all required JSON keys')
-            return validate_advice(json.loads(choice['message']['content']),context)
+            value = json.loads(choice['message']['content'])
+            if key:
+                reject_key_echo(value, key)
+            return validate_advice(value, context)
         except (ValueError,KeyError,TypeError,IndexError) as exc:
             if isinstance(exc, InvalidProviderResponse):
                 last_error=str(exc)
