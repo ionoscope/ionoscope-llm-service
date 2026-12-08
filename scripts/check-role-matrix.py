@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from app.config import provider_settings
+from app.provider import InvalidProviderResponse
 from app.role_advice import generate
 from app.schemas import DatasetRequest
 
@@ -60,9 +61,15 @@ async def main(destination, retry_report=None):
                 except (httpx.HTTPError, TimeoutError, ValueError) as exc:
                     row.update(status='failed',error=type(exc).__name__)
                     row['provider_responses']=traces
-                    if isinstance(exc, ValueError):
+                    if isinstance(exc, InvalidProviderResponse):
+                        row['fallback_reason']='invalid_output'
                         row['validation_error']=str(exc)
-                print(json.dumps({key:row[key] for key in ('role','kind','status')}) ,flush=True)
+                    elif isinstance(exc, TimeoutError):
+                        row['fallback_reason']='busy'
+                    else:
+                        row['fallback_reason']='provider_error'
+                print(json.dumps({key:row[key] for key in
+                    ('role','kind','status','fallback_reason','error','validation_error') if key in row}),flush=True)
             return row
         results=await asyncio.gather(*(check(role,kind)
             for role in ('hf_operator','geodesist','drone_pilot','aviation_emergency')
