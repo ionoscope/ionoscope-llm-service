@@ -7,7 +7,7 @@ import logging
 import httpx
 from pydantic import ValidationError
 from .schemas import DatasetRequest, RoleAdvice
-from .provider import InvalidProviderResponse
+from .provider import InvalidProviderResponse, check_provider_status, reject_key_echo
 
 logger=logging.getLogger(__name__)
 
@@ -93,7 +93,7 @@ def validate_advice(data, context):
     return result
 
 
-async def generate(client, context: DatasetRequest, key, model, timeout, provider, endpoint):
+async def generate(client, context: DatasetRequest, key, model, timeout, provider, endpoint, *, personal: bool = False):
     outlook = context.forecast_outlook or context.hf_outlook
     # Dates are rendered by the UI. Keeping them out of prose generation prevents
     # the model from inventing relative ages or copying a date as a measurement.
@@ -264,7 +264,7 @@ minutes_before_target_end назови сдвиг в минутах без пе�
                 **({'reasoning':{'enabled':False}} if provider=='polza' else {'thinking':{'type':'disabled'}}),
                 'response_format':{'type':'json_object'},
                 'messages':[{'role':'system','content':prompt},{'role':'user','content':json.dumps(facts,ensure_ascii=False)}]},timeout=min(timeout,30,remaining)),timeout=remaining)
-            response.raise_for_status()
+            check_provider_status(response, personal)
         except httpx.HTTPError as exc:
             logger.warning('Role advice provider failure role=%s category=%s status=%s',
                 context.role,type(exc).__name__,exc.response.status_code if isinstance(exc,httpx.HTTPStatusError) else None)
@@ -278,7 +278,10 @@ minutes_before_target_end назови сдвиг в минутах без пе�
             choice=response.json()['choices'][0]
             if choice['finish_reason']!='stop':
                 raise InvalidProviderResponse('Incomplete advice; shorten every field and return all required JSON keys')
-            return validate_advice(json.loads(choice['message']['content']),context)
+            value = json.loads(choice['message']['content'])
+            if key:
+                reject_key_echo(value, key)
+            return validate_advice(value, context)
         except (ValueError,KeyError,TypeError,IndexError) as exc:
             if isinstance(exc, InvalidProviderResponse):
                 last_error=str(exc)

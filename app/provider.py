@@ -29,9 +29,25 @@ class InvalidProviderResponse(ValueError):
     pass
 
 
+class OverrideKeyRejected(Exception):
+    pass
+
+
+def check_provider_status(response: httpx.Response, personal: bool) -> None:
+    if personal and response.status_code in (401, 402, 403):
+        raise OverrideKeyRejected
+    response.raise_for_status()
+
+
+def reject_key_echo(value: object, key: str) -> None:
+    if json.dumps(key)[1:-1] in json.dumps(value):
+        raise InvalidProviderResponse("Provider returned a credential")
+
+
 async def explain(client: httpx.AsyncClient, request: ExplainRequest, key: str,
                   model: str, timeout: float, *, provider: str = 'deepseek',
-                  endpoint: str = 'https://api.deepseek.com/chat/completions', format_correction: bool = False) -> str:
+                  endpoint: str = 'https://api.deepseek.com/chat/completions', format_correction: bool = False,
+                  personal: bool = False) -> str:
     reasoning = ({"reasoning": {"enabled": False}} if provider == 'polza'
                  else {"thinking": {"type": "disabled"}})
     if isinstance(request, DatasetRequest):
@@ -65,16 +81,19 @@ weekly — эксперимент на неделю, не гарантия ус�
                            {"role": "user", "content": content}]},
         timeout=timeout,
     )
-    response.raise_for_status()
+    check_provider_status(response, personal)
     if len(response.content) > 100_000:
         raise InvalidProviderResponse("Response too large")
     try:
         choice = response.json()["choices"][0]
         if choice["finish_reason"] != "stop":
             raise InvalidProviderResponse("Incomplete response")
-        wording = Wording.model_validate(json.loads(choice["message"]["content"]))
-    except (KeyError, IndexError, TypeError, ValueError) as exc:
-        raise InvalidProviderResponse("Invalid wording") from exc
+        value = json.loads(choice["message"]["content"])
+        if key:
+            reject_key_echo(value, key)
+        wording = Wording.model_validate(value)
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise InvalidProviderResponse("Invalid wording") from None
     text = wording.meaning.strip()
     if not re.search(r'[А-Яа-яЁё]',text) or re.search(r'[\u3400-\u9fff]',text):
         raise InvalidProviderResponse('Expected Russian explanation')
